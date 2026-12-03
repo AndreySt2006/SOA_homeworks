@@ -1,0 +1,11 @@
+groups:
+  - name: warehouse
+    rules:
+      # kafka-exporter reads group offsets from the broker, so this still works while the consumer is down
+      - alert: ConsumerLagHigh
+        expr: sum(kafka_consumergroup_lag{consumergroup="warehouse-state-consumer", topic="warehouse-events"}) > 10
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: "warehouse-state-consumer lag is {{ $value }} messages"

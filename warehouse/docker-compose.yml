@@ -1,0 +1,133 @@
+x-cassandra: &cassandra
+  image: cassandra:4.1
+  environment:
+    CASSANDRA_CLUSTER_NAME: warehouse
+    CASSANDRA_SEEDS: cassandra-1
+    CASSANDRA_DC: dc1
+    CASSANDRA_RACK: rack1
+    CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+    MAX_HEAP_SIZE: 512M
+    HEAP_NEWSIZE: 128M
+  healthcheck:
+    test: ["CMD-SHELL", "cqlsh -e 'describe keyspaces'"]
+    interval: 10s
+    timeout: 10s
+    retries: 30
+    start_period: 40s
+
+x-app: &app
+  build: ./app
+  environment:
+    KAFKA_BOOTSTRAP: kafka:29092
+    SCHEMA_REGISTRY_URL: http://schema-registry:8081
+    CASSANDRA_HOSTS: cassandra-1,cassandra-2,cassandra-3
+
+services:
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: kafka
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:29092", "--list"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  kafka-init:
+    image: confluentinc/cp-kafka:7.6.1
+    depends_on:
+      kafka: { condition: service_healthy }
+    entrypoint: ["bash", "-c"]
+    command:
+      - >-
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic warehouse-events --partitions 3 --replication-factor 1 &&
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic warehouse-events-dlq --partitions 1 --replication-factor 1
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.6.1
+    container_name: schema-registry
+    depends_on:
+      kafka: { condition: service_healthy }
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:29092
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+    ports: ["8081:8081"]
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8081/subjects"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  schema-init:
+    <<: *app
+    command: ["python", "register_schemas.py"]
+    depends_on:
+      schema-registry: { condition: service_healthy }
+
+  cassandra-1:
+    <<: *cassandra
+    container_name: cassandra-1
+  cassandra-2:
+    <<: *cassandra
+    container_name: cassandra-2
+    depends_on:
+      cassandra-1: { condition: service_healthy }
+  cassandra-3:
+    <<: *cassandra
+    container_name: cassandra-3
+    depends_on:
+      cassandra-2: { condition: service_healthy }
+
+  consumer:
+    <<: *app
+    container_name: consumer
+    command: ["python", "consumer.py"]
+    restart: on-failure
+    ports: ["8000:8000"]
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      schema-init: { condition: service_completed_successfully }
+      cassandra-3: { condition: service_healthy }
+
+  producer:
+    <<: *app
+    entrypoint: ["python", "produce.py"]
+    profiles: ["tools"]
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.8.0
+    command: ["--kafka.server=kafka:29092"]
+    restart: on-failure
+    depends_on:
+      kafka: { condition: service_healthy }
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    volumes:
+      - ./prometheus:/etc/prometheus
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning
+      - ./grafana/dashboards:/var/lib/grafana/dashboards
+    ports: ["3000:3000"]
+    depends_on: [prometheus]

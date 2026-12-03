@@ -1,0 +1,50 @@
+{
+  "uid": "warehouse",
+  "title": "Warehouse consumer",
+  "schemaVersion": 39,
+  "refresh": "5s",
+  "time": {"from": "now-15m", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Consumer lag by partition",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "consumer_lag", "legendFormat": "consumer_lag p{{partition}}"},
+        {"refId": "B", "expr": "sum by (partition) (kafka_consumergroup_lag{consumergroup=\"warehouse-state-consumer\", topic=\"warehouse-events\"})", "legendFormat": "group lag (exporter) p{{partition}}"}
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Throughput, events/s",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum by (event_type) (rate(events_processed_total[1m]))", "legendFormat": "{{event_type}}"}
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Cassandra write errors",
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "increase(cassandra_write_errors_total[1m])", "legendFormat": "errors / 1m"}
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Processing time p95, s",
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(event_processing_duration_seconds_bucket[1m])))", "legendFormat": "p95"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="SqlDialectMappings">
+    <file url="file://$PROJECT_DIR$/hw5/migrations/clickhouse/001_raw_events.sql" dialect="GenericSQL" />
+    <file url="file://$PROJECT_DIR$/hw5/migrations/clickhouse/002_aggregates.sql" dialect="GenericSQL" />
+    <file url="file://$PROJECT_DIR$/hw5/migrations/postgres/001_metrics.sql" dialect="GenericSQL" />
+    <file url="file://$PROJECT_DIR$/warehouse/app/migrations/001_init.cql" dialect="GenericSQL" />
+    <file url="file://$PROJECT_DIR$/warehouse/app/migrations/002_add_supplier_id.cql" dialect="GenericSQL" />
+  </component>
+</project>
