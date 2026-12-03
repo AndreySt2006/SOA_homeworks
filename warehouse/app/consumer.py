@@ -2,6 +2,7 @@ import base64
 import json
 import logging
 import os
+import signal
 import threading
 import time
 from datetime import datetime, timezone
@@ -60,7 +61,6 @@ class EventError(Exception):
 def connect():
     profile = ExecutionProfile(
         load_balancing_policy=TokenAwarePolicy(DCAwareRoundRobinPolicy(local_dc="dc1")),
-        # QUORUM writes + QUORUM reads overlap (2 + 2 > RF 3), so read-modify-write always sees the latest state
         consistency_level=ConsistencyLevel.QUORUM,
     )
     cluster = Cluster(os.environ["CASSANDRA_HOSTS"].split(","), execution_profiles={EXEC_PROFILE_DEFAULT: profile})
@@ -94,7 +94,6 @@ def validate(e):
     missing = [f for f in required if e.get(f) is None]
     if missing:
         raise EventError("VALIDATION_ERROR", f"Missing fields: {', '.join(missing)}")
-
     if t == "ORDER_CREATED":
         items = e["items"]
         if not items:
@@ -116,7 +115,6 @@ def validate(e):
 
 
 def build_ops(e, items, cur):
-    """Returns (product_id, zone_id, available_delta, reserved_delta) per affected zone."""
     t, p, z, q = e["event_type"], e.get("product_id"), e.get("zone_id"), e.get("quantity")
     if t == "PRODUCT_RECEIVED":
         return [(p, z, q, 0)]
@@ -141,7 +139,6 @@ def process(e):
     validate(e)
     t = e["event_type"]
     ts = e["event_timestamp"].astimezone(timezone.utc).replace(tzinfo=None)
-
     items = e["items"] if t == "ORDER_CREATED" else []
     if t.startswith("ORDER_"):
         rows = list(session.execute(stmts["order"], (e["order_id"],)))
@@ -260,9 +257,15 @@ if __name__ == "__main__":
     consumer.subscribe([TOPIC])
     threading.Thread(target=ThreadingHTTPServer(("", 8000), Handler).serve_forever, daemon=True).start()
     log.info("consumer started, group=%s topic=%s", GROUP_ID, TOPIC)
+    running = True
 
+    def stop(*_):
+        global running
+        running = False
+
+    signal.signal(signal.SIGTERM, stop)
     next_lag_update = 0.0
-    while True:
+    while running:
         msg = consumer.poll(1.0)
         if time.monotonic() >= next_lag_update:
             try:
@@ -282,8 +285,6 @@ if __name__ == "__main__":
             send_dlq(msg, {"raw_base64": base64.b64encode(msg.value() or b"").decode()}, "DESERIALIZATION_ERROR", str(ex))
             consumer.commit(message=msg, asynchronous=False)
             continue
-
-        # V1 writer schema has no supplier_id field; V2 adds it as nullable with default null
         schema_version = 2 if "supplier_id" in event else 1
         started = time.perf_counter()
         try:
@@ -295,7 +296,6 @@ if __name__ == "__main__":
         except EventError as ex:
             send_dlq(msg, event, ex.code, str(ex))
         except TRANSIENT_CASSANDRA_ERRORS as ex:
-            # Not the event's fault: don't commit, re-read the same offset after a pause
             WRITE_ERRORS.inc()
             log.error("cassandra error at partition=%d offset=%d, retrying: %s", msg.partition(), msg.offset(), ex)
             consumer.seek(TopicPartition(msg.topic(), msg.partition(), msg.offset()))
@@ -306,3 +306,5 @@ if __name__ == "__main__":
             send_dlq(msg, event, "PROCESSING_ERROR", repr(ex))
 
         consumer.commit(message=msg, asynchronous=False)
+    consumer.close()
+    log.info("consumer stopped")
